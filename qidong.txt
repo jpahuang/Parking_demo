@@ -1,0 +1,174 @@
+============================================================
+  AI 停车诱导与泊位共享平台 V1.0 - 开机启动清单
+  适用场景:电脑重启后 / 第一次启动 / 帮别人开机
+  最后更新:2026-06-18
+============================================================
+
+【一】检查服务 (3 条命令)
+------------------------------------------------------------
+
+1. 检查 MySQL (Windows 服务 "MySQL80AI"):
+   net start MySQL80AI
+
+2. (可选) 检查 Redis - V2 实际不依赖 Redis,可跳过
+   net start redisai
+
+3. 检查 8082 端口是否被占 (如果被占,先杀):
+   Get-NetTCPConnection -LocalPort 8082 -State Listen
+
+   如果有输出但 java 没启动 → 杀占用的进程:
+   Get-NetTCPConnection -LocalPort 8082 -State Listen -ErrorAction SilentlyContinue | ForEach-Object { Stop-Process -Id $_.OwningProcess -Force }
+
+
+【二】启 Java 后端 (1 条命令,后台不卡窗口)
+------------------------------------------------------------
+
+Start-Process -FilePath "D:\dev\jdk17\bin\java.exe" -ArgumentList "-jar","D:\ai_parking_platform\backend\target\ai-parking-induction.jar" -WorkingDirectory "D:\ai_parking_platform" -RedirectStandardOutput "D:\mavis_temp\parking-stdout.log" -RedirectStandardError "D:\mavis_temp\parking-stderr.log" -WindowStyle Hidden
+
+(这条命令跑完立即返回,java 在后台慢慢启,10-15 秒就 ready)
+(注意:V2 用 8082 端口,不是 V1 的 8081,两个系统可同时运行)
+
+
+【三】验证启动成功 (1 条命令)
+------------------------------------------------------------
+
+Start-Sleep -Seconds 12; & "C:\Windows\System32\curl.exe" http://localhost:8082/api/health
+
+期望返回:
+  {"code":0,"message":"success","data":{"status":"UP","service":"AI Parking Induction Platform",...}}
+
+如果 status 不是 UP,看 D:\mavis_temp\parking-stderr.log 找原因。
+(注意:V2 service 字段应该是 "AI Parking Induction Platform",不是 V1 的 "AI Signal Control Platform")
+
+
+【四】防火墙端口 (1 条命令,首次开机需要,以后不丢)
+------------------------------------------------------------
+
+New-NetFirewallRule -DisplayName "AI Parking Induction" -Direction Inbound -LocalPort 8082 -Protocol TCP -Action Allow
+
+(需要管理员 PowerShell 跑;这条以后重启电脑不丢)
+(V1 也有 8081 防火墙规则;如果两个系统同时跑,需要分别开)
+
+
+【五】找本机 IP (给同学访问地址用,IP 可能变)
+------------------------------------------------------------
+
+Get-NetIPAddress -AddressFamily IPv4 -InterfaceAlias "WLAN*"
+
+期望看到类似: 192.168.199.180
+
+(切换 WiFi 后 IP 会变,要重查)
+
+
+【六】(V2 特有) 检查算法市场 Python 依赖
+------------------------------------------------------------
+
+# 检查 ortools + numpy 是否装好
+"D:\Users\76507\.local\pyenv\Scripts\python.exe" -c "from ortools.sat.python import cp_model; import numpy; print('ortools OK', numpy.__version__)"
+
+如果报 No module named 'ortools',装一下:
+& "D:\Users\76507\.uv\uv.exe" pip install --python "D:\Users\76507\.local\pyenv\Scripts\python.exe" ortools numpy --index-url https://mirrors.aliyun.com/pypi/simple/ --trusted-host mirrors.aliyun.com
+
+(只需要装一次;不装也不影响其他功能,只是算法市场跑不起来)
+
+
+【七】浏览器访问
+------------------------------------------------------------
+
+本机:    http://localhost:8082/login.html
+同学:    http://<你的 IP>:8082/login.html   (替换为第五步查到的 IP)
+
+默认账号:admin / admin123
+(V1 和 V2 共用 traffic 库的 user 表,所以同一套账号)
+(V2 演示账号:admin / operator / viewer,密码都不校验,登录即可)
+
+
+【八】关禁休眠 (建议,免得电脑自动休眠 java 被杀)
+------------------------------------------------------------
+
+(管理员 PowerShell)
+powercfg -change -standby-timeout-ac 0
+powercfg -change -monitor-timeout-ac 0
+powercfg -change -disk-timeout-ac 0
+
+
+【常见问题】
+------------------------------------------------------------
+
+Q: java 启动后 8082 还是没起来?
+A: 看 D:\mavis_temp\parking-stderr.log,通常 80% 是 8082 端口被占。
+   解决:跑【一】的杀进程命令后,重跑【二】。
+   (注意:8081 是 V1 的,8082 是 V2 的,别杀错)
+
+Q: 同学能 ping 通 IP 但访问 http://IP:8082/ 失败?
+A: 防火墙没开。跑【四】的命令。
+
+Q: 同学能看到页面但登录 failed to fetch?
+A: 浏览器缓存了旧的 api.js(里面 host 写死 8081)。让他用 Ctrl+Shift+N 无痕窗口。
+
+Q: 改了前端 HTML 但浏览器看不到效果?
+A: V2 的 static/ 目录直接打进了 jar,改完必须重打 jar:
+   Set-Location D:\ai_parking_platform\backend
+   & D:\dev\maven\bin\mvn.cmd clean package -DskipTests
+   # 然后回到【二】杀掉 java 重启
+   (提示:CorsConfig 已设 no-store,只要重启 java 就有新效果)
+
+Q: 后端 jar 怎么重打包?
+A: 改完 Java 代码后:
+   $env:JAVA_HOME='D:\dev\jdk17'; $env:Path='D:\dev\jdk17\bin;D:\dev\maven\bin;' + $env:Path
+   Set-Location 'D:\ai_parking_platform\backend'
+   & 'D:\dev\maven\bin\mvn.cmd' clean package -DskipTests
+
+Q: 算法市场点击运行报错 "Algorithm exited with code 1"?
+A: Python 算法依赖没装。跑【六】的安装命令。
+   或检查 algorithms/ 目录下的 .py 文件 META 字段是否齐备。
+
+Q: 浏览器看到中文乱码?
+A: 这是 PowerShell 控制台 GBK 渲染问题,不影响实际数据。
+   浏览器(ECharts + 高德地图)UTF-8 解码,看到的是正常中文。
+   实在担心:用 SELECT HEX(name) FROM p_parking_lot; 验证数据库字节正确。
+
+Q: chart 车位占用率趋势柱状图不显示?
+A: 检查 [selectLot] [kpi count] 三个 console.log 输出。
+   [kpi count] = 0 → KPI 数据问题(可能 p_parking_lot.id 与 p_parking_lot_kpi.parking_lot_id 错位,重 seed 修)
+   [kpi count] > 0 但 ECharts 渲染失败 → 刷新或换浏览器
+
+Q: V1 和 V2 能同时跑吗?
+A: 可以。V1 用 8081 端口,V2 用 8082 端口,不冲突。
+   两个共用 traffic 库的 user 表,所以账号互通。
+   业务数据用 p_ 前缀分开,互不干扰。
+
+
+【文件结构速查】
+------------------------------------------------------------
+
+D:\ai_parking_platform\
+├── prototype\               ← 前端源 (8 个 HTML + api.js,看代码用)
+├── backend\                 ← 后端 (Java)
+│   ├── src\main\java\com\parking\   ← 35 个源文件
+│   ├── algorithms\          ← 算法市场 3 个 .py(OR-Tools / GA / DQN)
+│   ├── target\ai-parking-induction.jar  ← 打包好的 jar (41 MB)
+│   └── src\main\resources\static\     ← 内嵌前端
+├── db\
+│   ├── schema.sql           ← 8 张表(全部 p_ 前缀)
+│   └── seed.sql             ← 种子数据
+└── qidong.txt               ← 本文件 (你正在看的)
+
+
+【常用工具路径】
+------------------------------------------------------------
+
+JDK 17:         D:\dev\jdk17\bin\
+Maven:           D:\dev\maven\bin\
+MySQL:           D:\dev\mysql\bin\
+Python:          D:\Users\76507\.local\pyenv\Scripts\python.exe
+uv:              D:\Users\76507\.uv\uv.exe
+Java 启动日志:   D:\mavis_temp\parking-stdout.log
+Java 错误日志:   D:\mavis_temp\parking-stderr.log
+备份文件:       D:\ai_parking_platform\db\backups\
+
+
+============================================================
+  版本:V1.0
+  维护:Mavis (你的 AI 助手)
+============================================================

@@ -1,0 +1,238 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>算法市场 - AI 停车诱导平台</title>
+<link rel="stylesheet" href="/ui-theme.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css">
+</head>
+<body>
+<div id="topnav"></div>
+<div class="app-container">
+  <div class="page-header">
+    <div>
+      <div class="page-title"><i class="bi bi-cpu-fill"></i>算法市场</div>
+      <div class="page-subtitle">可插拔的停车诱导算法,支持 Python 自定义扩展</div>
+    </div>
+  </div>
+
+  <div class="card-grid" id="kpiGrid" style="margin-bottom:24px;"></div>
+
+  <div class="card" style="margin-bottom:24px;">
+    <div class="card-title">
+      <span><i class="bi bi-box-seam-fill"></i>已注册算法</span>
+      <div>
+        <input type="file" id="algoFile" accept=".py" style="display:none;">
+        <button class="btn btn-primary btn-sm" onclick="document.getElementById('algoFile').click()"><i class="bi bi-upload"></i>上传算法</button>
+        <button class="btn btn-ghost btn-sm" onclick="loadMarket()"><i class="bi bi-arrow-clockwise"></i>刷新</button>
+      </div>
+    </div>
+    <table class="tbl">
+      <thead><tr><th>算法名</th><th>作者</th><th>版本</th><th>标签</th><th>参数</th><th>操作</th></tr></thead>
+      <tbody id="algoTable"></tbody>
+    </table>
+  </div>
+
+  <!-- Run Algorithm Modal -->
+  <div id="runModal" class="modal-mask" style="display:none;">
+    <div class="modal">
+      <div class="modal-header">
+        <span><i class="bi bi-play-circle-fill"></i><span id="runModalTitle">运行算法</span></span>
+        <button class="modal-close" onclick="closeRunModal()">×</button>
+      </div>
+      <div class="modal-body">
+        <div id="runAlgoDesc" style="padding:12px;background:rgba(14,165,233,0.08);border:1px solid var(--color-border);border-radius:8px;margin-bottom:16px;font-size:13px;color:var(--color-text-secondary);"></div>
+        <div id="runParamsForm"></div>
+        <div id="runOutput" style="display:none;">
+          <h4 style="color:var(--color-text-bright);margin:16px 0 8px;font-size:14px;"><i class="bi bi-terminal-fill"></i> 执行结果</h4>
+          <pre id="runOutputPre" style="background:#0a0f1c;color:#6ee7b7;padding:14px;border-radius:8px;overflow:auto;max-height:300px;font-size:12px;border:1px solid var(--color-border);"></pre>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-ghost" onclick="closeRunModal()">关闭</button>
+        <button class="btn btn-primary" id="runAlgoBtn" onclick="doRun()"><i class="bi bi-play-fill"></i>运行</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-title">
+      <span><i class="bi bi-clock-history"></i>最近任务</span>
+      <button class="btn btn-ghost btn-sm" onclick="loadTasks()"><i class="bi bi-arrow-clockwise"></i>刷新</button>
+    </div>
+    <table class="tbl">
+      <thead><tr><th>任务编号</th><th>算法</th><th>停车场</th><th>触发</th><th>耗时</th><th>状态</th><th>结果</th><th>时间</th></tr></thead>
+      <tbody id="taskTable"></tbody>
+    </table>
+  </div>
+</div>
+
+<script src="/api.js"></script>
+<script>
+document.getElementById('topnav').innerHTML = renderTopNav('algorithm');
+
+async function loadMarket() {
+  const list = await Api.listAlgoMarket().catch(() => []);
+  document.getElementById('algoTable').innerHTML = list.length === 0
+    ? '<tr><td colspan="6" class="empty"><i class="bi bi-inbox"></i> 算法市场为空,上传一个 .py 算法开始</td></tr>'
+    : list.map(a => `
+      <tr>
+        <td>
+          <b style="color:var(--color-text-bright);"><i class="bi bi-cpu" style="color:var(--color-primary);"></i> ${a.name || a.code}</b>
+          <div style="color:var(--color-text-muted);font-size:12px;margin-top:4px;">${a.description || ''}</div>
+        </td>
+        <td><i class="bi bi-person-circle"></i> ${a.author || 'system'}</td>
+        <td><code style="font-size:11px;">${a.version || '1.0'}</code></td>
+        <td>${(a.tags || '').split(',').filter(Boolean).map(t => `<span class="tag" style="margin-right:4px;">${t.trim()}</span>`).join('') || '<span class="tag-muted">-</span>'}</td>
+        <td><code style="font-size:11px;">${a.params || '{}'}</code></td>
+        <td>
+          <button class="btn btn-primary btn-sm" onclick='openRunModal(${JSON.stringify(a).replace(/'/g, "&apos;")})'><i class="bi bi-play-fill"></i>运行</button>
+          <button class="btn btn-ghost btn-sm" onclick="delAlgo('${a.code}')" style="color:#fca5a5;border-color:rgba(239,68,68,0.3);"><i class="bi bi-trash"></i></button>
+        </td>
+      </tr>
+    `).join('');
+  const orTools = list.filter(a => /or-tools|ortools/i.test(a.code + (a.name || ''))).length;
+  const ml = list.filter(a => /dqn|ml|reinforce/i.test(a.code + (a.name || ''))).length;
+  const ga = list.filter(a => /ga|genetic/i.test(a.code + (a.name || ''))).length;
+  document.getElementById('kpiGrid').innerHTML = `
+    <div class="kpi-tile">
+      <div class="kpi-tile-head">
+        <div class="kpi-label">已注册算法</div>
+        <div class="kpi-icon"><i class="bi bi-stack"></i></div>
+      </div>
+      <div class="kpi-value">${list.length}</div>
+    </div>
+    <div class="kpi-tile kpi-success">
+      <div class="kpi-tile-head">
+        <div class="kpi-label">OR-Tools</div>
+        <div class="kpi-icon"><i class="bi bi-gear-fill"></i></div>
+      </div>
+      <div class="kpi-value">${orTools}</div>
+      <div class="kpi-trend"><i class="bi bi-google"></i>运筹优化</div>
+    </div>
+    <div class="kpi-tile kpi-warning">
+      <div class="kpi-tile-head">
+        <div class="kpi-label">遗传算法</div>
+        <div class="kpi-icon"><i class="bi bi-trophy-fill"></i></div>
+      </div>
+      <div class="kpi-value">${ga}</div>
+      <div class="kpi-trend"><i class="bi bi-arrow-repeat"></i>启发式</div>
+    </div>
+    <div class="kpi-tile kpi-danger">
+      <div class="kpi-tile-head">
+        <div class="kpi-label">强化学习</div>
+        <div class="kpi-icon"><i class="bi bi-robot"></i></div>
+      </div>
+      <div class="kpi-value">${ml}</div>
+      <div class="kpi-trend"><i class="bi bi-cpu"></i>DQN / DDPG</div>
+    </div>
+  `;
+}
+
+async function loadTasks() {
+  const list = await Api.listAlgoTasks().catch(() => []);
+  document.getElementById('taskTable').innerHTML = list.length === 0
+    ? '<tr><td colspan="8" class="empty"><i class="bi bi-inbox"></i> 暂无任务</td></tr>'
+    : list.map(t => `
+      <tr>
+        <td><code>${t.code}</code></td>
+        <td><i class="bi bi-cpu" style="color:var(--color-primary);"></i> ${t.algorithm}</td>
+        <td>#${t.parkingLotId || '-'}</td>
+        <td>${t.triggerType || '-'}</td>
+        <td style="font-family:var(--font-mono);">${t.durationMs || 0}<span class="kpi-unit">ms</span></td>
+        <td><span class="tag ${t.status==='success'?'tag-success':(t.status==='failed'?'tag-danger':'tag-muted')}">${t.status || '-'}</span></td>
+        <td><code style="font-size:11px;">${(t.result || '').slice(0, 60)}</code></td>
+        <td><span style="color:var(--color-text-muted);font-size:12px;font-family:var(--font-mono);">${(t.createdAt || '').slice(0,16)}</span></td>
+      </tr>
+    `).join('');
+}
+
+async function runAlgo(code) {
+  Toast.info('正在运行 ' + code + ' ...');
+  try {
+    const r = await Api.runAlgo(code, { parkingLotId: 1, occupancyPct: 75 });
+    Toast.success('运行完成:' + JSON.stringify(r).slice(0, 80));
+  } catch (e) {}
+  loadTasks();
+}
+
+let currentAlgo = null;
+function openRunModal(algo) {
+  currentAlgo = algo;
+  document.getElementById('runModalTitle').textContent = '运行 · ' + (algo.name || algo.code);
+  document.getElementById('runAlgoDesc').textContent = algo.description || '无描述';
+  document.getElementById('runOutput').style.display = 'none';
+  document.getElementById('runOutputPre').textContent = '';
+  let paramSpec = {};
+  try { paramSpec = JSON.parse(algo.params || '{}'); } catch (e) { paramSpec = {}; }
+  const form = document.getElementById('runParamsForm');
+  const keys = Object.keys(paramSpec);
+  if (keys.length === 0) {
+    form.innerHTML = '<div class="empty" style="padding:24px;"><i class="bi bi-info-circle"></i> 该算法无参数</div>';
+  } else {
+    form.innerHTML = keys.map(k => {
+      const hint = String(paramSpec[k] || '').trim();
+      const m = hint.match(/default\s+([\w.\-]+)/i);
+      const defaultVal = m ? m[1] : '';
+      const isInt = /int/.test(hint);
+      const isFloat = /float/.test(hint);
+      return `<div class="form-row">
+        <label>${k} <span style="color:var(--color-text-muted);font-weight:400;">(${hint})</span></label>
+        <input id="rp_${k}" type="${isInt || isFloat ? 'number' : 'text'}" step="${isFloat ? '0.01' : '1'}" value="${defaultVal}" placeholder="${hint}">
+      </div>`;
+    }).join('');
+  }
+  document.getElementById('runAlgoBtn').disabled = false;
+  document.getElementById('runAlgoBtn').innerHTML = '<i class="bi bi-play-fill"></i>运行';
+  document.getElementById('runModal').style.display = 'flex';
+}
+function closeRunModal() { document.getElementById('runModal').style.display = 'none'; currentAlgo = null; }
+
+async function doRun() {
+  if (!currentAlgo) return;
+  const params = {};
+  document.querySelectorAll('#runParamsForm [id^="rp_"]').forEach(el => {
+    const k = el.id.slice(3);
+    let v = el.value;
+    if (el.type === 'number') v = v === '' ? null : Number(v);
+    params[k] = v;
+  });
+  const btn = document.getElementById('runAlgoBtn');
+  btn.disabled = true;
+  btn.innerHTML = '<span class="loading"></span> 运行中...';
+  try {
+    const r = await Api.runAlgo(currentAlgo.code, params);
+    document.getElementById('runOutput').style.display = 'block';
+    document.getElementById('runOutputPre').textContent = JSON.stringify(r, null, 2);
+    Toast.success('运行完成 · ' + (r.elapsed_ms || r.duration_ms || '?') + 'ms');
+    loadTasks();
+  } catch (e) {
+    document.getElementById('runOutput').style.display = 'block';
+    document.getElementById('runOutputPre').textContent = 'ERROR: ' + e.message;
+  }
+  btn.disabled = false;
+  btn.innerHTML = '<i class="bi bi-play-fill"></i>运行';
+}
+
+async function delAlgo(code) {
+  if (!confirm('删除算法 ' + code + ' ?')) return;
+  await Api.deleteAlgo(code);
+  Toast.success('已删除');
+  loadMarket();
+}
+
+document.getElementById('algoFile').addEventListener('change', async (e) => {
+  const f = e.target.files[0]; if (!f) return;
+  await Api.uploadAlgo(f);
+  Toast.success('上传成功');
+  loadMarket();
+  e.target.value = '';
+});
+
+loadMarket();
+loadTasks();
+setInterval(loadTasks, 8000);
+</script>
+</body>
+</html>

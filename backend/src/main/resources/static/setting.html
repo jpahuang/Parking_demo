@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>系统设置 - AI 停车诱导平台</title>
+<link rel="stylesheet" href="/ui-theme.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css">
+</head>
+<body>
+<div id="topnav"></div>
+<div class="app-container">
+  <div class="page-header">
+    <div>
+      <div class="page-title"><i class="bi bi-sliders"></i>系统设置</div>
+      <div class="page-subtitle">系统参数、数据库连接、备份恢复</div>
+    </div>
+  </div>
+
+  <div class="card" style="margin-bottom:24px;">
+    <div class="card-title">
+      <span><i class="bi bi-gear-fill"></i>系统配置项</span>
+      <button class="btn btn-primary btn-sm" onclick="saveSettings()"><i class="bi bi-save"></i>保存</button>
+    </div>
+    <div id="settingsForm" style="display:grid;grid-template-columns:1fr 1fr;gap:16px;"></div>
+  </div>
+
+  <div style="display:grid;grid-template-columns:1fr 1fr;gap:24px;">
+    <div class="card">
+      <div class="card-title"><span><i class="bi bi-hdd-network-fill"></i>服务连接</span></div>
+      <div id="connPanel" style="font-size:13px;"></div>
+    </div>
+    <div class="card">
+      <div class="card-title">
+        <span><i class="bi bi-cloud-arrow-down-fill"></i>备份恢复</span>
+        <div>
+          <button class="btn btn-ghost btn-sm" onclick="triggerBackup('mysql')"><i class="bi bi-database-fill"></i>备份 MySQL</button>
+          <button class="btn btn-ghost btn-sm" onclick="triggerBackup('redis')"><i class="bi bi-server"></i>备份 Redis</button>
+        </div>
+      </div>
+      <div id="backupPanel" style="max-height:400px;overflow:auto;"></div>
+    </div>
+  </div>
+</div>
+<script src="/api.js"></script>
+<script>
+document.getElementById('topnav').innerHTML = renderTopNav('setting');
+let allSettings = {};
+let allBackups = [];
+
+async function loadSettings() {
+  allSettings = await Api.getSettings().catch(() => ({}));
+  const html = Object.keys(allSettings).map(k => {
+    const v = allSettings[k];
+    const isBool = typeof v === 'boolean';
+    const isNum = typeof v === 'number';
+    return `
+      <div class="form-row">
+        <label>${k}</label>
+        ${isBool
+          ? `<select data-key="${k}" data-type="bool"><option value="true" ${v ? 'selected' : ''}>true</option><option value="false" ${!v ? 'selected' : ''}>false</option></select>`
+          : isNum
+          ? `<input type="number" data-key="${k}" data-type="num" value="${v}">`
+          : `<input data-key="${k}" data-type="str" value='${String(v).replace(/'/g, "&apos;")}'>`
+        }
+      </div>`;
+  }).join('');
+  document.getElementById('settingsForm').innerHTML = html || '<div class="empty">暂无配置项</div>';
+}
+
+async function saveSettings() {
+  const body = {};
+  document.querySelectorAll('#settingsForm [data-key]').forEach(el => {
+    const k = el.dataset.key, t = el.dataset.type;
+    let v = el.value;
+    if (t === 'bool') v = (v === 'true');
+    else if (t === 'num') v = parseFloat(v);
+    body[k] = v;
+  });
+  try {
+    const r = await Api.updateSettings(body);
+    Toast.success('已保存 ' + r + ' 项');
+    loadSettings();
+  } catch (e) {}
+}
+
+async function loadConn() {
+  const h = await Api.health().catch(() => ({}));
+  document.getElementById('connPanel').innerHTML = `
+    <div style="padding:8px 0;border-bottom:1px solid var(--color-border-light);">
+      <div style="color:var(--color-text-secondary);font-size:12px;">服务状态</div>
+      <div style="margin-top:4px;"><b style="color:var(--color-success)">UP</b> · ${h.service || '-'} v${h.version || '-'}</div>
+    </div>
+    <div style="padding:8px 0;border-bottom:1px solid var(--color-border-light);">
+      <div style="color:var(--color-text-secondary);font-size:12px;">MySQL</div>
+      <div style="margin-top:4px;">${h.db && h.db.ok ? '<b style="color:var(--color-success)">✓ ' + h.db.latencyMs + 'ms</b>' : '<b style="color:var(--color-danger)">✗ ' + (h.db && h.db.error) + '</b>'}<br>
+        <span style="color:var(--color-text-muted);font-size:11px;">${h.db ? h.db.product + ' ' + (h.db.url || '') : ''}</span>
+      </div>
+    </div>
+    <div style="padding:8px 0;">
+      <div style="color:var(--color-text-secondary);font-size:12px;">Redis</div>
+      <div style="margin-top:4px;">${h.redis && h.redis.ok ? '<b style="color:var(--color-success)">✓ ' + h.redis.latencyMs + 'ms</b>' : '<b style="color:var(--color-warning)">⚠ 未启动</b>'}<br>
+        <span style="color:var(--color-text-muted);font-size:11px;">${h.redis ? h.redis.addr : ''}</span>
+      </div>
+    </div>
+  `;
+}
+
+async function loadBackups() {
+  allBackups = await Api.listBackups().catch(() => []);
+  document.getElementById('backupPanel').innerHTML = allBackups.length === 0
+    ? '<div class="empty">暂无备份</div>'
+    : allBackups.map(b => `
+      <div style="padding:10px 0;border-bottom:1px solid var(--color-border-light);">
+        <div style="display:flex;justify-content:space-between;align-items:center;">
+          <code style="font-size:12px;">${b.code}</code>
+          <span class="tag ${b.status === 'success' ? 'tag-success' : (b.status === 'failed' ? 'tag-danger' : 'tag-muted')}">${b.status}</span>
+        </div>
+        <div style="color:var(--color-text-muted);font-size:11px;margin-top:4px;">
+          ${b.target} · ${b.sizeBytes ? (b.sizeBytes/1024).toFixed(1) + 'KB' : '?'} · ${(b.createdAt || '').slice(0, 16)}
+        </div>
+        <button class="btn btn-ghost btn-sm" style="margin-top:6px;color:var(--color-danger);" onclick="delBackup('${b.code}')">删除</button>
+      </div>
+    `).join('');
+}
+
+async function triggerBackup(target) {
+  Toast.info('正在备份 ' + target + ' ...');
+  try {
+    await Api.createBackup({ target, operator: 'admin', note: 'manual from UI' });
+    Toast.success('备份完成');
+    loadBackups();
+  } catch (e) {}
+}
+
+async function delBackup(code) {
+  if (!confirm('确认删除 ' + code + ' ?')) return;
+  await Api.deleteBackup(code);
+  Toast.success('已删除');
+  loadBackups();
+}
+
+loadSettings();
+loadConn();
+loadBackups();
+setInterval(loadConn, 15000);
+</script>
+</body>
+</html>

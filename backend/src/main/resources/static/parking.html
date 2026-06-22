@@ -1,0 +1,289 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>停车场管理 - AI 停车诱导平台</title>
+<link rel="stylesheet" href="/ui-theme.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css">
+<script src="https://webapi.amap.com/maps?v=2.0&key=b18771f03e86adb5165bbfedb0a72bc5&plugin=AMap.Marker,AMap.InfoWindow,AMap.Polyline,AMap.Geocoder,AMap.PlaceSearch,AMap.ToolBar,AMap.Scale,AMap.CitySearch"></script>
+</head>
+<body>
+<div id="topnav"></div>
+<div class="app-container">
+  <div class="page-header">
+    <div>
+      <div class="page-title"><i class="bi bi-building-fill"></i>停车场管理</div>
+      <div class="page-subtitle">新增、查询、修改停车场信息,实时查看泊位状态</div>
+    </div>
+  </div>
+
+  <div class="card" style="margin-bottom:24px;">
+    <div class="card-title">
+      <span><i class="bi bi-geo-alt-fill"></i>停车场地图(高德) · <span style="font-weight:400;font-size:12px;color:var(--color-text-muted);">点击地图任意位置可直接选点创建停车场</span></span>
+      <div>
+        <input type="text" id="placeSearchInput" placeholder="搜索地点(如:人民广场)" style="padding:6px 12px;border-radius:6px;width:240px;">
+        <button class="btn btn-ghost btn-sm" onclick="searchPlace()"><i class="bi bi-search"></i>搜索</button>
+        <button class="btn btn-primary btn-sm" onclick="openCreate()"><i class="bi bi-plus-lg"></i>新建停车场</button>
+      </div>
+    </div>
+    <div id="map" style="height:380px;border-radius:8px;"></div>
+  </div>
+
+  <div class="card">
+    <div class="card-title">
+      <span><i class="bi bi-list-ul"></i>停车场列表</span>
+      <div>
+        <select id="filterStatus" onchange="loadList()" style="padding:6px 10px;border-radius:6px;">
+          <option value="">全部状态</option>
+          <option value="open">营业中</option>
+          <option value="closed">关闭</option>
+          <option value="maintenance">维护中</option>
+        </select>
+        <button class="btn btn-ghost btn-sm" onclick="loadList()"><i class="bi bi-arrow-clockwise"></i>刷新</button>
+      </div>
+    </div>
+    <table class="tbl">
+      <thead>
+        <tr>
+          <th>编号</th><th>名称</th><th>区域</th><th>总车位</th><th>可用</th>
+          <th>类型</th><th>费率(¥/h)</th><th>状态</th><th>操作</th>
+        </tr>
+      </thead>
+      <tbody id="lotTable"></tbody>
+    </table>
+  </div>
+</div>
+
+<!-- Create / Edit Modal -->
+<div id="lotModal" class="modal-mask" style="display:none;">
+  <div class="modal">
+    <div class="modal-header">
+      <span id="modalTitle">新建停车场</span>
+      <button class="modal-close" onclick="closeModal()">×</button>
+    </div>
+    <div class="modal-body">
+      <div class="form-row"><label>编号 *</label><input id="f_code" placeholder="PL-001"></div>
+      <div class="form-row"><label>名称 *</label><input id="f_name" placeholder="人民广场地下停车场"></div>
+      <div class="form-row"><label>区域</label><input id="f_district" placeholder="黄浦区"></div>
+      <div class="form-row" style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:12px;">
+        <div><label>总车位数</label><input type="number" id="f_total" value="200"></div>
+        <div><label>可用车位数</label><input type="number" id="f_avail" value="180"></div>
+        <div><label>小时费率(¥)</label><input type="number" step="0.5" id="f_rate" value="8"></div>
+      </div>
+      <div class="form-row" style="display:grid;grid-template-columns:1fr 1fr;gap:12px;">
+        <div><label>类型</label>
+          <select id="f_type">
+            <option value="indoor">室内</option>
+            <option value="outdoor">室外</option>
+            <option value="underground">地下</option>
+            <option value="rooftop">楼顶</option>
+          </select>
+        </div>
+        <div><label>状态</label>
+          <select id="f_status">
+            <option value="open">营业中</option>
+            <option value="closed">关闭</option>
+            <option value="maintenance">维护中</option>
+          </select>
+        </div>
+      </div>
+      <div class="form-row"><label>经度</label><input id="f_lng"></div>
+      <div class="form-row"><label>纬度</label><input id="f_lat"></div>
+      <div class="form-row"><label>支持充电桩</label>
+        <select id="f_ev"><option value="0">否</option><option value="1">是</option></select>
+      </div>
+      <div class="form-row"><label>备注</label><textarea id="f_desc" rows="2"></textarea></div>
+    </div>
+    <div class="modal-footer">
+      <button class="btn btn-ghost" onclick="closeModal()">取消</button>
+      <button class="btn btn-primary" onclick="saveLot()">保存</button>
+    </div>
+  </div>
+</div>
+
+<script src="/api.js"></script>
+<script>
+let map, markers = [];
+let editingId = null;
+
+document.getElementById('topnav').innerHTML = renderTopNav('parking');
+
+async function initMap() {
+  map = new AMap.Map('map', { center: [121.4737, 31.2304], zoom: 12 });
+  const lots = await Api.listParkingLots().catch(() => []);
+  lots.forEach(addMarker);
+  // 地图点选:点地图任意位置 → 自动填经纬度 + 弹新建模态框
+  map.on('click', (e) => {
+    const lng = e.lnglat.getLng();
+    const lat = e.lnglat.getLat();
+    document.getElementById('f_lng').value = lng.toFixed(6);
+    document.getElementById('f_lat').value = lat.toFixed(6);
+    // 如果模态框没开,顺手打开
+    if (document.getElementById('lotModal').style.display !== 'flex') {
+      openCreate();
+    }
+    Toast.info('已获取经纬度,请填写其他信息');
+  });
+}
+
+function addMarker(lot) {
+  if (!lot.longitude || !lot.latitude) return;
+  const marker = new AMap.Marker({
+    position: [Number(lot.longitude), Number(lot.latitude)],
+    title: lot.name,
+    label: { content: `${lot.availableSpaces || 0}/${lot.totalSpaces || 0}`, direction: 'center' }
+  });
+  marker.on('click', () => {
+    new AMap.InfoWindow({
+      content: `<div style="padding:8px;"><b>${lot.name}</b><br>${lot.address || lot.district || ''}<br>可用:${lot.availableSpaces || 0}/${lot.totalSpaces || 0}</div>`
+    }).open(map, marker.getPosition());
+  });
+  map.add(marker);
+  markers.push(marker);
+}
+
+function searchPlace() {
+  const kw = document.getElementById('placeSearchInput').value.trim();
+  if (!kw) return Toast.info('请输入关键词');
+  if (typeof AMap === 'undefined' || !AMap.PlaceSearch) {
+    return Toast.error('高德地图未加载,请检查网络或刷新页面');
+  }
+  // 用 Geocoder 做兜底:PlaceSearch 失败时还能用地址解析
+  const fillAndShow = (lng, lat, name) => {
+    map.setCenter([lng, lat]);
+    map.setZoom(16);
+    // 在地图上标个临时 marker
+    if (window._tempMarker) map.remove(window._tempMarker);
+    window._tempMarker = new AMap.Marker({ position: [lng, lat] });
+    map.add(window._tempMarker);
+    // 填到表单(模态框可能没开)
+    document.getElementById('f_lng').value = lng.toFixed(6);
+    document.getElementById('f_lat').value = lat.toFixed(6);
+    const nameInput = document.getElementById('f_name');
+    if (!nameInput.value) nameInput.value = name || '';
+    if (document.getElementById('lotModal').style.display !== 'flex') {
+      openCreate();
+    }
+    Toast.success('已定位,请完善信息后保存');
+  };
+  // 先尝试 PlaceSearch(POI 搜索)
+  new AMap.PlaceSearch({ city: '上海' }).search(kw, (status, result) => {
+    if (status === 'complete' && result.poiList && result.poiList.pois && result.poiList.pois.length > 0) {
+      const p = result.poiList.pois[0];
+      fillAndShow(p.location.lng, p.location.lat, p.name);
+      return;
+    }
+    // PlaceSearch 失败 → 兜底用 Geocoder(地址解析)
+    if (typeof AMap.Geocoder === 'undefined') {
+      // 终极兜底:弹个"未找到"但给个建议
+      Toast.info('搜索失败,可直接点击地图选点');
+      return;
+    }
+    new AMap.Geocoder({ city: '上海' }).getLocation(kw, (gstatus, gresult) => {
+      if (gstatus === 'complete' && gresult.geocodes && gresult.geocodes.length > 0) {
+        const g = gresult.geocodes[0];
+        const loc = g.location;
+        fillAndShow(loc.lng, loc.lat, g.formattedAddress || kw);
+      } else {
+        // 终极兜底:看 key 是不是失效
+        const reason = (result && result.info) ? result.info : '未知错误';
+        Toast.info('未找到该地点(可能 Key 失效),试试在地图上直接点选位置');
+        console.warn('[AMap search failed]', reason, '建议:点击地图选点');
+      }
+    });
+  });
+}
+
+function openCreate() {
+  editingId = null;
+  document.getElementById('modalTitle').textContent = '新建停车场';
+  ['f_code', 'f_name', 'f_district', 'f_desc', 'f_lng', 'f_lat'].forEach(id => document.getElementById(id).value = '');
+  document.getElementById('f_total').value = 200;
+  document.getElementById('f_avail').value = 180;
+  document.getElementById('f_rate').value = 8;
+  document.getElementById('lotModal').style.display = 'flex';
+}
+
+function openEdit(lot) {
+  editingId = lot.id;
+  document.getElementById('modalTitle').textContent = '编辑停车场 #' + lot.id;
+  document.getElementById('f_code').value = lot.code || '';
+  document.getElementById('f_name').value = lot.name || '';
+  document.getElementById('f_district').value = lot.district || '';
+  document.getElementById('f_total').value = lot.totalSpaces || 0;
+  document.getElementById('f_avail').value = lot.availableSpaces || 0;
+  document.getElementById('f_rate').value = lot.hourlyRate || 0;
+  document.getElementById('f_type').value = lot.type || 'indoor';
+  document.getElementById('f_status').value = lot.status || 'open';
+  document.getElementById('f_lng').value = lot.longitude || '';
+  document.getElementById('f_lat').value = lot.latitude || '';
+  document.getElementById('f_ev').value = lot.hasEvCharging || 0;
+  document.getElementById('f_desc').value = lot.description || '';
+  document.getElementById('lotModal').style.display = 'flex';
+}
+
+function closeModal() { document.getElementById('lotModal').style.display = 'none'; }
+
+async function saveLot() {
+  const body = {
+    code: document.getElementById('f_code').value.trim(),
+    name: document.getElementById('f_name').value.trim(),
+    district: document.getElementById('f_district').value.trim(),
+    totalSpaces: parseInt(document.getElementById('f_total').value) || 0,
+    availableSpaces: parseInt(document.getElementById('f_avail').value) || 0,
+    hourlyRate: parseFloat(document.getElementById('f_rate').value) || 0,
+    type: document.getElementById('f_type').value,
+    status: document.getElementById('f_status').value,
+    longitude: parseFloat(document.getElementById('f_lng').value) || null,
+    latitude:  parseFloat(document.getElementById('f_lat').value) || null,
+    hasEvCharging: parseInt(document.getElementById('f_ev').value) || 0,
+    description: document.getElementById('f_desc').value.trim(),
+  };
+  if (!body.code || !body.name) return Toast.error('编号和名称必填');
+  try {
+    if (editingId) await Api.updateParkingLot(editingId, body);
+    else await Api.createParkingLot(body);
+    Toast.success('保存成功');
+    closeModal();
+    loadList();
+  } catch (e) { /* Toast.error already called by Api */ }
+}
+
+async function loadList() {
+  const status = document.getElementById('filterStatus').value;
+  const lots = await Api.listParkingLots(status ? { status } : {}).catch(() => []);
+  document.getElementById('lotTable').innerHTML = lots.length === 0
+    ? '<tr><td colspan="9" class="empty">暂无数据</td></tr>'
+    : lots.map(l => `
+    <tr>
+      <td><code>${l.code || ''}</code></td>
+      <td><i class="bi bi-building" style="color:var(--color-primary);"></i> ${l.name}</td>
+      <td>${l.district || '-'}</td>
+      <td>${l.totalSpaces || 0}</td>
+      <td><b style="color:${(l.availableSpaces||0) < 10 ? '#fca5a5' : '#6ee7b7'};font-family:var(--font-mono);">${l.availableSpaces || 0}</b></td>
+      <td>${l.type || '-'}</td>
+      <td>¥${l.hourlyRate || 0}</td>
+      <td><span class="tag ${l.status==='open'?'tag-success':(l.status==='maintenance'?'tag-warning':'tag-muted')}">${l.status || '-'}</span></td>
+      <td>
+        <button class="btn btn-ghost btn-sm" onclick='openEdit(${JSON.stringify(l).replace(/'/g, "&apos;")})'><i class="bi bi-pencil"></i>编辑</button>
+        <button class="btn btn-ghost btn-sm" onclick="delLot(${l.id})" style="color:#fca5a5;border-color:rgba(239,68,68,0.3);"><i class="bi bi-trash"></i>删除</button>
+      </td>
+    </tr>
+    `).join('');
+  markers.forEach(m => map.remove(m)); markers = [];
+  lots.forEach(addMarker);
+}
+
+async function delLot(id) {
+  if (!confirm('确认删除 #' + id + ' ?')) return;
+  await Api.deleteParkingLot(id);
+  Toast.success('已删除');
+  loadList();
+}
+
+initMap();
+loadList();
+</script>
+</body>
+</html>

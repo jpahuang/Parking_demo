@@ -1,0 +1,232 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>诱导策略 - AI 停车诱导平台</title>
+<link rel="stylesheet" href="/ui-theme.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css">
+</head>
+<body>
+<div id="topnav"></div>
+<div class="app-container">
+  <div class="page-header">
+    <div>
+      <div class="page-title"><i class="bi bi-diagram-3-fill"></i>诱导策略管理</div>
+      <div class="page-subtitle">停车诱导算法策略:贪心 / 距离最优 / OR-Tools 平衡 / 强化学习</div>
+    </div>
+  </div>
+
+  <div class="card-grid" id="strategyGrid" style="margin-bottom:24px;"></div>
+
+  <div class="card">
+    <div class="card-title">
+      <span><i class="bi bi-list-task"></i>策略列表</span>
+      <div>
+        <button class="btn btn-ghost btn-sm" onclick="loadList()"><i class="bi bi-arrow-clockwise"></i>刷新</button>
+        <button class="btn btn-primary btn-sm" onclick="openCreate()"><i class="bi bi-plus-lg"></i>新建策略</button>
+      </div>
+    </div>
+    <table class="tbl">
+      <thead>
+        <tr><th>编号</th><th>名称</th><th>类型</th><th>最大步行(m)</th><th>权重</th><th>状态</th><th>操作</th></tr>
+      </thead>
+      <tbody id="strategyTable"></tbody>
+    </table>
+  </div>
+</div>
+
+<!-- Modal -->
+<div id="stratModal" class="modal-mask" style="display:none;">
+  <div class="modal">
+    <div class="modal-header">
+      <span id="stratModalTitle">新建诱导策略</span>
+      <button class="modal-close" onclick="closeModal()">×</button>
+    </div>
+    <div class="modal-body">
+      <div class="form-row"><label>编号 *</label><input id="s_code" placeholder="ST-001"></div>
+      <div class="form-row"><label>名称 *</label><input id="s_name" placeholder="OR-Tools 平衡诱导"></div>
+      <div class="form-row"><label>类型</label>
+        <select id="s_type">
+          <option value="greedy">贪心(就近分配)</option>
+          <option value="distance">距离优先</option>
+          <option value="balanced">负载均衡</option>
+          <option value="ml">强化学习</option>
+          <option value="or-tools">OR-Tools 运筹</option>
+        </select>
+      </div>
+      <div class="form-row"><label>最大步行距离 (m)</label><input type="number" id="s_walk" value="500"></div>
+      <div class="form-row"><label>权重配置 (JSON)</label>
+        <textarea id="s_weight" rows="3">{"distance": 0.4, "price": 0.2, "availability": 0.4}</textarea>
+      </div>
+      <div class="form-row"><label>适用时段 (JSON)</label>
+        <textarea id="s_window" rows="2">[{"start":"08:00","end":"10:00"},{"start":"17:00","end":"19:00"}]</textarea>
+      </div>
+      <div class="form-row"><label>启用</label>
+        <select id="s_active"><option value="1">启用</option><option value="0">停用</option></select>
+      </div>
+      <div class="form-row"><label>备注</label><textarea id="s_desc" rows="2"></textarea></div>
+    </div>
+    <div class="modal-footer">
+      <button class="btn btn-ghost" onclick="closeModal()">取消</button>
+      <button class="btn btn-primary" onclick="saveStrategy()">保存</button>
+    </div>
+  </div>
+</div>
+
+<script src="/api.js"></script>
+<script>
+let editingId = null;
+document.getElementById('topnav').innerHTML = renderTopNav('strategy');
+
+const TYPE_LABEL = {
+  'greedy':   { label: '贪心',     color: 'tag' },
+  'distance': { label: '距离优先', color: 'tag tag-success' },
+  'balanced': { label: '负载均衡', color: 'tag tag-warning' },
+  'ml':       { label: '强化学习', color: 'tag tag-success' },
+  'or-tools': { label: 'OR-Tools', color: 'tag tag-danger' },
+};
+
+async function loadKpi() {
+  const list = await Api.listStrategies().catch(() => []);
+  const total = list.length;
+  const active = list.filter(s => s.active === 1).length;
+  const mlOrOpt = list.filter(s => s.type === 'ml' || s.type === 'or-tools').length;
+  document.getElementById('strategyGrid').innerHTML = `
+    <div class="kpi-tile">
+      <div class="kpi-tile-head">
+        <div class="kpi-label">策略总数</div>
+        <div class="kpi-icon"><i class="bi bi-stack"></i></div>
+      </div>
+      <div class="kpi-value">${total}</div>
+    </div>
+    <div class="kpi-tile kpi-success">
+      <div class="kpi-tile-head">
+        <div class="kpi-label">已启用</div>
+        <div class="kpi-icon"><i class="bi bi-check2-circle"></i></div>
+      </div>
+      <div class="kpi-value">${active}</div>
+    </div>
+    <div class="kpi-tile kpi-warning">
+      <div class="kpi-tile-head">
+        <div class="kpi-label">AI 算法策略</div>
+        <div class="kpi-icon"><i class="bi bi-cpu-fill"></i></div>
+      </div>
+      <div class="kpi-value">${mlOrOpt}</div>
+      <div class="kpi-trend"><i class="bi bi-lightning-charge-fill"></i>OR-Tools / 强化学习</div>
+    </div>
+    <div class="kpi-tile kpi-danger">
+      <div class="kpi-tile-head">
+        <div class="kpi-label">最近 7 天触发</div>
+        <div class="kpi-icon"><i class="bi bi-activity"></i></div>
+      </div>
+      <div class="kpi-value">0<span class="kpi-unit">次</span></div>
+      <div class="kpi-trend"><i class="bi bi-database"></i>连接 p_algorithm_task</div>
+    </div>
+  `;
+  return list;
+}
+
+async function loadList() {
+  const list = await loadKpi();
+  document.getElementById('strategyTable').innerHTML = list.length === 0
+    ? '<tr><td colspan="7" class="empty">暂无策略</td></tr>'
+    : list.map(s => {
+        const t = TYPE_LABEL[s.type] || { label: s.type, color: 'tag-muted' };
+        let weightShort = '';
+        try { weightShort = Object.keys(JSON.parse(s.weightConfig || '{}')).map(k => k + ':' + JSON.parse(s.weightConfig)[k]).join(' '); } catch(e) {}
+        return `
+        <tr>
+          <td><code>${s.code || ''}</code></td>
+          <td>${s.name}</td>
+          <td><span class="${t.color}">${t.label}</span></td>
+          <td>${s.maxWalkM || 500}</td>
+          <td><span style="color:var(--color-text-muted);font-size:12px;">${weightShort || '-'}</span></td>
+          <td>${s.active === 1 ? '<span class="tag tag-success"><i class="bi bi-check-circle-fill"></i> 启用</span>' : '<span class="tag-muted">停用</span>'}</td>
+          <td>
+            <button class="btn btn-ghost btn-sm" onclick='openEdit(${JSON.stringify(s).replace(/'/g, "&apos;")})'><i class="bi bi-pencil"></i></button>
+            <button class="btn btn-ghost btn-sm" onclick="toggleActive(${s.id}, ${s.active})">${s.active===1?'停用':'启用'}</button>
+            <button class="btn btn-ghost btn-sm" onclick="delStrategy(${s.id})" style="color:#fca5a5;border-color:rgba(239,68,68,0.3);"><i class="bi bi-trash"></i></button>
+            <button class="btn btn-primary btn-sm" onclick="applyStrategy(${s.id})"><i class="bi bi-lightning-charge-fill"></i>应用</button>
+          </td>
+        </tr>`;
+      }).join('');
+}
+
+function openCreate() {
+  editingId = null;
+  document.getElementById('stratModalTitle').textContent = '新建诱导策略';
+  ['s_code', 's_name', 's_desc'].forEach(id => document.getElementById(id).value = '');
+  document.getElementById('s_walk').value = 500;
+  document.getElementById('s_weight').value = '{"distance": 0.4, "price": 0.2, "availability": 0.4}';
+  document.getElementById('s_window').value = '[{"start":"08:00","end":"10:00"}]';
+  document.getElementById('stratModal').style.display = 'flex';
+}
+
+function openEdit(s) {
+  editingId = s.id;
+  document.getElementById('stratModalTitle').textContent = '编辑策略 #' + s.id;
+  document.getElementById('s_code').value = s.code || '';
+  document.getElementById('s_name').value = s.name || '';
+  document.getElementById('s_type').value = s.type || 'greedy';
+  document.getElementById('s_walk').value = s.maxWalkM || 500;
+  document.getElementById('s_weight').value = s.weightConfig || '';
+  document.getElementById('s_window').value = s.timeWindows || '';
+  document.getElementById('s_active').value = s.active !== undefined ? s.active : 1;
+  document.getElementById('s_desc').value = s.description || '';
+  document.getElementById('stratModal').style.display = 'flex';
+}
+
+function closeModal() { document.getElementById('stratModal').style.display = 'none'; }
+
+async function saveStrategy() {
+  const body = {
+    code: document.getElementById('s_code').value.trim(),
+    name: document.getElementById('s_name').value.trim(),
+    type: document.getElementById('s_type').value,
+    maxWalkM: parseInt(document.getElementById('s_walk').value) || 500,
+    weightConfig: document.getElementById('s_weight').value.trim(),
+    timeWindows: document.getElementById('s_window').value.trim(),
+    active: parseInt(document.getElementById('s_active').value),
+    description: document.getElementById('s_desc').value.trim(),
+  };
+  if (!body.code || !body.name) return Toast.error('编号和名称必填');
+  try {
+    if (editingId) await Api.updateStrategy(editingId, body);
+    else await Api.createStrategy(body);
+    Toast.success('保存成功');
+    closeModal();
+    loadList();
+  } catch (e) {}
+}
+
+async function toggleActive(id, current) {
+  await Api.activateStrategy ? null : null;
+  // 简化:走 activate 接口
+  await fetch(API_BASE + '/strategies/' + id + '/activate', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ active: current === 1 ? 0 : 1 })
+  });
+  Toast.success('已' + (current === 1 ? '停用' : '启用'));
+  loadList();
+}
+
+async function delStrategy(id) {
+  if (!confirm('确认删除 #' + id + ' ?')) return;
+  await Api.deleteStrategy(id);
+  Toast.success('已删除');
+  loadList();
+}
+
+async function applyStrategy(id) {
+  if (!confirm('将该策略应用到所有营业中停车场?')) return;
+  const r = await Api.applyStrategy(id, { all: true, operator: 'admin' });
+  Toast.success('已应用到 ' + r.appliedCount + ' 个停车场');
+  loadList();
+}
+
+loadList();
+</script>
+</body>
+</html>

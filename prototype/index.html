@@ -1,0 +1,205 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>实时监控 - AI 停车诱导平台</title>
+<link rel="stylesheet" href="/ui-theme.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css">
+<script src="https://cdn.jsdelivr.net/npm/echarts@5.5.0/dist/echarts.min.js"></script>
+</head>
+<body>
+<div id="topnav"></div>
+<div class="app-container">
+  <div class="page-header">
+    <div>
+      <div class="page-title"><i class="bi bi-speedometer2"></i>实时监控</div>
+      <div class="page-subtitle">城市停车场泊位状态 · <span id="wsState" style="color:var(--color-text-muted);">WebSocket 初始化中…</span></div>
+    </div>
+    <div class="page-header-actions">
+      <button class="btn btn-ghost btn-sm" onclick="reconnectWS()"><i class="bi bi-broadcast"></i> 重连</button>
+    </div>
+  </div>
+
+  <div class="card-grid" id="kpiGrid" style="margin-bottom:24px;"></div>
+
+  <div style="display:grid;grid-template-columns:2fr 1fr;gap:24px;">
+    <div class="card">
+      <div class="card-title">
+        <span><i class="bi bi-graph-up"></i>车位占用率趋势(近 24 小时)</span>
+        <span class="tag" id="chartHint">echarts · 暂未选择停车场</span>
+      </div>
+      <div id="occChart" style="height:320px;"></div>
+    </div>
+    <div class="card">
+      <div class="card-title"><span><i class="bi bi-list-ul"></i>停车场列表</span></div>
+      <div id="lotList" style="max-height:320px;overflow:auto;"></div>
+    </div>
+  </div>
+</div>
+<script src="/api.js"></script>
+<script>
+document.getElementById('topnav').innerHTML = renderTopNav('index');
+let selectedLotId = null;
+let occChart;
+let ws = null;
+
+async function loadDashboard() {
+  const [health, lots] = await Promise.all([
+    Api.health().catch(() => ({})),
+    Api.listParkingLots().catch(() => []),
+  ]);
+  const totalSpaces = lots.reduce((s, l) => s + (l.totalSpaces || 0), 0);
+  const available   = lots.reduce((s, l) => s + (l.availableSpaces || 0), 0);
+  const occupancy   = totalSpaces ? Math.round((1 - available / totalSpaces) * 100) : 0;
+  const openCount   = lots.filter(l => l.status === 'open').length;
+  document.getElementById('kpiGrid').innerHTML = `
+    <div class="kpi-tile">
+      <div class="kpi-tile-head">
+        <div class="kpi-label">总车位数</div>
+        <div class="kpi-icon"><i class="bi bi-grid-3x3-gap-fill"></i></div>
+      </div>
+      <div class="kpi-value">${totalSpaces}</div>
+      <div class="kpi-trend"><i class="bi bi-check-circle-fill"></i>覆盖 ${lots.length} 个停车场</div>
+    </div>
+    <div class="kpi-tile kpi-success">
+      <div class="kpi-tile-head">
+        <div class="kpi-label">当前可用</div>
+        <div class="kpi-icon"><i class="bi bi-p-circle-fill"></i></div>
+      </div>
+      <div class="kpi-value">${available}</div>
+      <div class="kpi-trend"><i class="bi bi-graph-up"></i>空闲率 ${totalSpaces ? Math.round(available/totalSpaces*100) : 0}%</div>
+    </div>
+    <div class="kpi-tile kpi-warning">
+      <div class="kpi-tile-head">
+        <div class="kpi-label">平均占用率</div>
+        <div class="kpi-icon"><i class="bi bi-bar-chart-line-fill"></i></div>
+      </div>
+      <div class="kpi-value">${occupancy}<span class="kpi-unit">%</span></div>
+      <div class="kpi-trend kpi-trend-warn"><i class="bi bi-clock-fill"></i>实时刷新中</div>
+    </div>
+    <div class="kpi-tile kpi-danger">
+      <div class="kpi-tile-head">
+        <div class="kpi-label">开放中停车场</div>
+        <div class="kpi-icon"><i class="bi bi-building-fill"></i></div>
+      </div>
+      <div class="kpi-value">${openCount}<span class="kpi-unit">/${lots.length}</span></div>
+      <div class="kpi-trend"><i class="bi bi-${health.db && health.db.ok ? 'database-fill-check' : 'database-fill-x'}"></i>${health.db && health.db.ok ? 'MySQL 连通' : 'MySQL 异常'}</div>
+    </div>
+  `;
+  document.getElementById('lotList').innerHTML = lots.length === 0
+    ? '<div class="empty"><div class="empty-icon">∅</div>暂无停车场</div>'
+    : lots.map(l => `
+      <div onclick="selectLot(${l.id}, '${l.name.replace(/'/g, "\\'")}')"
+           style="padding:10px 12px;border-radius:8px;cursor:pointer;margin-bottom:4px;${l.id === selectedLotId ? 'background:var(--color-primary-50);' : ''}">
+        <div style="display:flex;justify-content:space-between;align-items:center;">
+          <div style="font-weight:500;">${l.name}</div>
+          <span class="tag ${l.status === 'open' ? 'tag-success' : 'tag-muted'}">${l.status || 'unknown'}</span>
+        </div>
+        <div style="font-size:12px;color:var(--color-text-muted);margin-top:4px;">
+          ${l.availableSpaces || 0}/${l.totalSpaces || 0} · ¥${l.hourlyRate || 0}/h
+        </div>
+      </div>`).join('');
+  if (selectedLotId === null && lots.length > 0) selectLot(lots[0].id, lots[0].name);
+}
+
+async function selectLot(id, name) {
+  selectedLotId = id;
+  document.getElementById('chartHint').textContent = name;
+  await loadDashboard();
+  const kpi = await Api.kpiParkingLot(id, 24).catch(() => []);
+  const times = kpi.map(k => new Date(k.ts).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }));
+  const occ   = kpi.map(k => Number(k.occupancyPct || 0));
+  const turn  = kpi.map(k => Number(k.turnoverRate || 0));
+  if (!occChart) occChart = echarts.init(document.getElementById('occChart'));
+  occChart.setOption({
+    grid: { left: 50, right: 30, top: 30, bottom: 40 },
+    tooltip: { trigger: 'axis' },
+    legend: { data: ['占用率(%)', '周转率(次/日)'], top: 0 },
+    xAxis: { type: 'category', data: times, axisLine: { lineStyle: { color: '#94a3b8' } } },
+    yAxis: [
+      { type: 'value', name: '占用率%', max: 100, axisLine: { lineStyle: { color: '#3b82f6' } } },
+      { type: 'value', name: '周转率', axisLine: { lineStyle: { color: '#10b981' } } }
+    ],
+    series: [
+      { name: '占用率(%)', type: 'line', smooth: true, data: occ, areaStyle: { color: 'rgba(59,130,246,0.15)' }, lineStyle: { color: '#3b82f6', width: 2 }, itemStyle: { color: '#3b82f6' } },
+      { name: '周转率(次/日)', type: 'bar', yAxisIndex: 1, data: turn, itemStyle: { color: 'rgba(16,185,129,0.6)', borderRadius: [3,3,0,0] } }
+    ]
+  });
+}
+
+loadDashboard();
+setInterval(loadDashboard, 10000);
+window.addEventListener('resize', () => occChart && occChart.resize());
+
+// ============== WebSocket: 实时推送 ==============
+function connectWS() {
+  const proto = window.location.protocol === 'https:' ? 'wss' : 'ws';
+  const host  = window.location.host || '127.0.0.1:8082';
+  const url   = `${proto}://${host}/ws/live`;
+  document.getElementById('wsState').innerHTML = '<span class="loading"></span> 连接中…';
+  try {
+    ws = new WebSocket(url);
+  } catch (e) {
+    document.getElementById('wsState').textContent = 'WS 失败,降级轮询';
+    return;
+  }
+  ws.onopen = () => {
+    document.getElementById('wsState').innerHTML = '<i class="bi bi-broadcast" style="color:var(--color-accent-emerald);"></i> WebSocket 已连接';
+  };
+  ws.onmessage = (evt) => {
+    try {
+      const msg = JSON.parse(evt.data);
+      if (msg.type === 'snapshot' && Array.isArray(msg.items)) {
+        updateFromSnapshot(msg.items);
+      }
+    } catch (e) { /* ignore parse errors */ }
+  };
+  ws.onerror = () => {
+    document.getElementById('wsState').innerHTML = '<i class="bi bi-exclamation-triangle" style="color:var(--color-accent-amber);"></i> WS 错误,10s 后重试';
+  };
+  ws.onclose = () => {
+    document.getElementById('wsState').innerHTML = '<i class="bi bi-broadcast-pin" style="color:var(--color-text-muted);"></i> WS 已断开,10s 后重连';
+    setTimeout(connectWS, 10000);
+  };
+}
+
+function reconnectWS() {
+  try { ws && ws.close(); } catch (e) {}
+  connectWS();
+}
+
+function updateFromSnapshot(items) {
+  // 1) 更新顶部 KPI(占用率、可用数)
+  const total  = items.reduce((s, i) => s + (i.totalSpaces || 0), 0);
+  const avail  = items.reduce((s, i) => s + (i.availableSpaces || 0), 0);
+  const occ    = total ? Math.round((1 - avail / total) * 100) : 0;
+  const openCt = items.filter(i => i.status === 'open').length;
+  // 改 KPI 数字(直接改 DOM,不重渲染整张表)
+  const kpiValues = document.querySelectorAll('#kpiGrid .kpi-value');
+  if (kpiValues.length >= 4) {
+    kpiValues[0].textContent = total;
+    kpiValues[1].textContent = avail;
+    kpiValues[2].innerHTML = occ + '<span class="kpi-unit">%</span>';
+    kpiValues[3].innerHTML = openCt + '<span class="kpi-unit">/' + items.length + '</span>';
+  }
+  // 2) 更新右侧停车场列表(简单重渲染)
+  document.getElementById('lotList').innerHTML = items.length === 0
+    ? '<div class="empty"><div class="empty-icon"><i class="bi bi-inbox"></i></div>暂无停车场</div>'
+    : items.map(l => `
+      <div onclick="selectLot(${l.id}, '${(l.name || '').replace(/'/g, "\\'")}')"
+           style="padding:12px;border-radius:8px;cursor:pointer;margin-bottom:6px;${l.id === selectedLotId ? 'background:var(--color-primary-soft);border:1px solid var(--color-border-strong);' : 'border:1px solid transparent;'}">
+        <div style="display:flex;justify-content:space-between;align-items:center;">
+          <div style="font-weight:600;color:var(--color-text-bright);"><i class="bi bi-pin-map-fill" style="color:var(--color-primary);"></i> ${l.name}</div>
+          <span class="tag ${l.status === 'open' ? 'tag-success' : (l.status === 'maintenance' ? 'tag-warning' : 'tag-muted')}">${l.status || 'unknown'}</span>
+        </div>
+        <div style="font-size:12px;color:var(--color-text-muted);margin-top:6px;font-family:var(--font-mono);">
+          ${l.availableSpaces || 0}/${l.totalSpaces || 0}  ·  ¥${l.hourlyRate || 0}/h
+        </div>
+      </div>`).join('');
+}
+
+connectWS();
+</script>
+</body>
+</html>

@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>登录 - AI 停车诱导平台</title>
+<link rel="stylesheet" href="/ui-theme.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css">
+</head>
+<body class="login-page">
+<div class="login-card">
+  <div class="login-logo"><i class="bi bi-hexagon-fill"></i></div>
+  <div class="login-title">AI 停车诱导平台</div>
+  <div class="login-subtitle">城市停车诱导与泊位共享系统</div>
+  <form id="loginForm" onsubmit="return doLogin(event)">
+    <div class="form-row">
+      <label><i class="bi bi-person-fill"></i> 用户名</label>
+      <input type="text" id="username" value="admin" autocomplete="username" required>
+    </div>
+    <div class="form-row">
+      <label><i class="bi bi-shield-lock-fill"></i> 密码</label>
+      <input type="password" id="password" value="admin123" autocomplete="current-password" required>
+    </div>
+    <button type="submit" class="btn btn-primary" style="width:100%;justify-content:center;padding:12px;margin-top:8px;" id="loginBtn">
+      <i class="bi bi-box-arrow-in-right"></i> 登 录
+    </button>
+  </form>
+  <div style="text-align:center;margin-top:16px;color:var(--color-text-muted);font-size:12px;font-family:var(--font-mono);">
+    <i class="bi bi-info-circle"></i> 演示账号:admin / admin123
+  </div>
+</div>
+<script src="/api.js"></script>
+<script>
+async function doLogin(e) {
+  e.preventDefault();
+  const btn = document.getElementById('loginBtn');
+  btn.disabled = true;
+  btn.innerHTML = '<span class="loading"></span> 登录中...';
+  try {
+    const u = document.getElementById('username').value.trim();
+    const p = document.getElementById('password').value;
+    const data = await Api.login(u, p);
+    localStorage.setItem('asc_user', JSON.stringify({ ...data.user, token: data.token }));
+    Toast.success('登录成功');
+    setTimeout(() => location.href = '/index.html', 300);
+  } catch (err) {
+    btn.disabled = false;
+    btn.textContent = '登 录';
+  }
+  return false;
+}
+</script>
+</body>
+</html>

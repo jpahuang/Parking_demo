@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>操作日志 - AI 停车诱导平台</title>
+<link rel="stylesheet" href="/ui-theme.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css">
+</head>
+<body>
+<div id="topnav"></div>
+<div class="app-container">
+  <div class="page-header">
+    <div>
+      <div class="page-title"><i class="bi bi-journal-text"></i>操作日志</div>
+      <div class="page-subtitle">系统操作审计、用户登录、算法触发记录</div>
+    </div>
+  </div>
+
+  <div class="card-grid" id="logKpi" style="margin-bottom:24px;"></div>
+
+  <div class="card">
+    <div class="card-title">
+      <span><i class="bi bi-funnel-fill"></i>日志筛选</span>
+      <button class="btn btn-primary btn-sm" onclick="loadLogs()"><i class="bi bi-search"></i>查询</button>
+    </div>
+    <div style="display:grid;grid-template-columns:repeat(5,1fr);gap:12px;margin-bottom:16px;">
+      <div><label style="font-size:12px;color:var(--color-text-secondary);">级别</label>
+        <select id="f_level" style="width:100%;padding:6px;border:1px solid var(--color-border);border-radius:6px;">
+          <option value="">全部</option><option value="INFO">INFO</option><option value="WARN">WARN</option><option value="ERROR">ERROR</option>
+        </select>
+      </div>
+      <div><label style="font-size:12px;color:var(--color-text-secondary);">动作</label>
+        <input id="f_action" placeholder="如 login" style="width:100%;padding:6px;border:1px solid var(--color-border);border-radius:6px;">
+      </div>
+      <div><label style="font-size:12px;color:var(--color-text-secondary);">用户</label>
+        <input id="f_user" placeholder="用户名" style="width:100%;padding:6px;border:1px solid var(--color-border);border-radius:6px;">
+      </div>
+      <div><label style="font-size:12px;color:var(--color-text-secondary);">开始</label>
+        <input id="f_from" type="date" style="width:100%;padding:6px;border:1px solid var(--color-border);border-radius:6px;">
+      </div>
+      <div><label style="font-size:12px;color:var(--color-text-secondary);">结束</label>
+        <input id="f_to" type="date" style="width:100%;padding:6px;border:1px solid var(--color-border);border-radius:6px;">
+      </div>
+    </div>
+    <table class="tbl">
+      <thead><tr><th>时间</th><th>用户</th><th>动作</th><th>对象</th><th>级别</th><th>详情</th><th>IP</th></tr></thead>
+      <tbody id="logTable"></tbody>
+    </table>
+  </div>
+</div>
+<script src="/api.js"></script>
+<script>
+document.getElementById('topnav').innerHTML = renderTopNav('log');
+async function loadLogs() {
+  const q = {};
+  const lvl = document.getElementById('f_level').value;
+  const act = document.getElementById('f_action').value;
+  const usr = document.getElementById('f_user').value;
+  const from = document.getElementById('f_from').value;
+  const to = document.getElementById('f_to').value;
+  if (lvl) q.level = lvl;
+  if (act) q.action = act;
+  if (usr) q.q = usr;
+  if (from) q.from = from;
+  if (to) q.to = to;
+  const data = await Api.listLogs(q).catch(() => ({ list: [], kpi: {} }));
+  const list = data.list || data || [];
+  const kpi = data.kpi || { total: list.length, logins: 0, warns: 0, errors: 0 };
+  document.getElementById('logKpi').innerHTML = `
+    <div class="kpi-tile">
+      <div class="kpi-tile-head">
+        <div class="kpi-label">日志总数</div>
+        <div class="kpi-icon"><i class="bi bi-list-ol"></i></div>
+      </div>
+      <div class="kpi-value">${kpi.total}</div>
+    </div>
+    <div class="kpi-tile kpi-success">
+      <div class="kpi-tile-head">
+        <div class="kpi-label">登录次数</div>
+        <div class="kpi-icon"><i class="bi bi-box-arrow-in-right"></i></div>
+      </div>
+      <div class="kpi-value">${kpi.logins}</div>
+    </div>
+    <div class="kpi-tile kpi-warning">
+      <div class="kpi-tile-head">
+        <div class="kpi-label">警告</div>
+        <div class="kpi-icon"><i class="bi bi-exclamation-triangle-fill"></i></div>
+      </div>
+      <div class="kpi-value">${kpi.warns}</div>
+    </div>
+    <div class="kpi-tile kpi-danger">
+      <div class="kpi-tile-head">
+        <div class="kpi-label">错误</div>
+        <div class="kpi-icon"><i class="bi bi-x-octagon-fill"></i></div>
+      </div>
+      <div class="kpi-value">${kpi.errors}</div>
+    </div>
+  `;
+  document.getElementById('logTable').innerHTML = list.length === 0
+    ? '<tr><td colspan="7" class="empty">暂无日志</td></tr>'
+    : list.map(l => `
+      <tr>
+        <td><span style="color:var(--color-text-muted);font-size:12px;">${(l.createdAt || '').slice(0, 19)}</span></td>
+        <td>${l.username || '-'}</td>
+        <td><code style="font-size:11px;">${l.action || '-'}</code></td>
+        <td>${l.targetType || '-'}${l.targetId ? ' #' + l.targetId : ''}</td>
+        <td><span class="tag ${l.level==='ERROR'?'tag-danger':(l.level==='WARN'?'tag-warning':'tag-muted')}">${l.level || 'INFO'}</span></td>
+        <td>${l.detail || '-'}</td>
+        <td><span style="color:var(--color-text-muted);font-size:12px;">${l.ipAddress || '-'}</span></td>
+      </tr>
+    `).join('');
+}
+loadLogs();
+setInterval(loadLogs, 10000);
+</script>
+</body>
+</html>

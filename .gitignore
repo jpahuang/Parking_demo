@@ -1,0 +1,67 @@
+# ============== Maven / Java ==============
+target/
+**/target/
+*.class
+*.jar
+*.war
+*.ear
+*.log
+*.err
+hs_err_pid*.log
+
+# ============== Backend top-level leftovers (V1 残留) ==============
+backend/app*.log
+backend/app*.err
+backend/*.pid
+backend/start-*.ps1
+backend/*.ps1
+
+# ============== IDE ==============
+.idea/
+.vscode/
+*.iml
+*.iws
+*.ipr
+.project
+.classpath
+.settings/
+nbproject/
+
+# ============== Python ==============
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+venv/
+env/
+.venv/
+
+# ============== 临时/日志 ==============
+logs/
+*.tmp
+
+# ============== 系统文件 ==============
+Thumbs.db
+.DS_Store
+desktop.ini
+
+# ============== 备份 ==============
+backups/
+*.bak
+*.sql.bak
+
+# ============== demo seed (用户名 admin/operator/viewer 不上传,只用 schema) ==============
+db/seed.sql
+
+# ============== OS ==============
+.directory
+
+# ============== debug PowerShell scripts (但保留 install.bat) ==============
+debug-*.ps1
+reseed-*.ps1
+rebuild-*.ps1
+kill-*.ps1
+restart-*.ps1
+verify-*.ps1
+gen_*.py
